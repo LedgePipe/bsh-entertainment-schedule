@@ -764,11 +764,25 @@ async function handleSignOut() {
   await sb.auth.signOut();
 }
 
+const ACTIVE_ROLES = ['admin', 'manager', 'scheduler', 'viewer'];
+
 // Listen for auth state changes
 if (sb) sb.auth.onAuthStateChange(async (event, session) => {
   if (session && session.user) {
     currentUser = session.user;
     await loadProfile();
+    if (!ACTIVE_ROLES.includes(currentProfile?.role)) {
+      const wasRemoved = currentProfile?.role === 'disabled';
+      document.getElementById('authScreen').style.display = '';
+      document.getElementById('app').classList.remove('active');
+      // Sign out after this callback returns; awaiting auth calls inside
+      // onAuthStateChange can hang supabase-js.
+      setTimeout(() => sb.auth.signOut(), 0);
+      showAuthError(wasRemoved
+        ? 'This account no longer has access. Ask an admin if that is a mistake.'
+        : 'This email has not been invited yet. Ask an admin to add you, then sign in again.');
+      return;
+    }
     document.getElementById('authScreen').style.display = 'none';
     document.getElementById('app').classList.add('active');
     document.getElementById('userEmail').textContent = currentUser.email;
@@ -790,34 +804,26 @@ async function loadProfile() {
     .eq('id', currentUser.id)
     .single();
 
-  if (error || !data) {
-    // Check for invite
-    const { data: invite } = await sb
-      .from('invites')
-      .select('*')
-      .eq('email', currentUser.email)
-      .single();
-
-    const role = invite ? invite.role : 'admin'; // First user = admin
-    const invitedBy = invite ? invite.invited_by : null;
-
-    await sb.from('profiles').upsert({
-      id: currentUser.id,
-      email: currentUser.email,
-      role,
-      invited_by: invitedBy,
-      created_at: new Date().toISOString()
-    });
-
-    // Clean up invite
-    if (invite) {
-      await sb.from('invites').delete().eq('email', currentUser.email);
-    }
-
-    currentProfile = { id: currentUser.id, email: currentUser.email, role, invited_by: invitedBy };
-  } else {
+  if (!error && data) {
     currentProfile = data;
+    return;
   }
+
+  // First sign-in: create the profile. The database picks the role
+  // (from this email's invite, or no access if there isn't one), so
+  // nothing sent from here can make someone an admin.
+  const { error: insertError } = await sb.from('profiles').insert({
+    id: currentUser.id,
+    email: currentUser.email
+  });
+  if (insertError) console.warn('Profile create failed:', insertError.message);
+
+  const { data: created } = await sb
+    .from('profiles')
+    .select('*')
+    .eq('id', currentUser.id)
+    .single();
+  currentProfile = created || null;
 }
 
 function applyPermissions() {
