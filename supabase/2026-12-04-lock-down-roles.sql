@@ -24,6 +24,12 @@
 
 begin;
 
+-- Allow the new 'pending' role (the original check only listed
+-- admin, manager, scheduler, viewer and disabled)
+alter table public.profiles drop constraint if exists profiles_role_check;
+alter table public.profiles add constraint profiles_role_check
+  check (role = any (array['admin','manager','scheduler','viewer','pending','disabled']));
+
 -- ---------------------------------------------------------------
 -- Helpers (security definer so policies can use them without
 -- recursing into profiles' own row-level security)
